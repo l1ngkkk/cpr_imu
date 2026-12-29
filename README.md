@@ -6,6 +6,26 @@
 
 ---
 
+## 最新进展（2026-12）：ESP32-S3 板载解算 + 机器学习补偿初版
+
+在原有 STM32 单 IMU 实时行程解算（物理公式 `K·S1 + 3.23mm`）基础上，新增了 ESP32-S3 终端与配套上位机，并引入板端 **Ridge 机器学习补偿初版**：
+
+- **STM32F103 + 单 LSM6DSV**：只负责采集原始 8 列 IMU 流，经 USART2（PA2/PA3，115200）送给 ESP32-S3；
+- **ESP32-S3**：UART1（GPIO17/18）接收原始流；采集期用物理公式实时显示每拍深度（`#BEAT/#D`，不走 ML）；采集结束后板端 `solve_run()` 提取 27 维特征（S0~S6、duty/g_ratio/rate、16 个 NEW 物理特征、体重 wt），用两个冻结 Ridge 模型预测逐拍深度与回弹残余（深度头 `alpha=1.0`、残差头 `alpha=10.0`，float32 权重），输出 `#SOLVED/#RECOIL/#CURVE_START/#CURVEB/#CURVE_END/#SESSION`，随后以 `#RAWB` 打包回传原始帧；
+- **ESP32 UI/外设**：ST7735 横屏 160×128，右上角电池图标+百分比+电压（GPIO6 ADC1_CH5，分压 91k/30k），解算完成后显示 `CPR RESULT` 最终结果页（平均深度/频率/拍数/合格率/逐拍 MAE/体重）；NimBLE NUS 蓝牙（`IMU-CPR-xxxxxx`）+ UART0 调试控制台；
+- **PC 上位机 `host_ui.py`**：ESP 串口/ESP 蓝牙二选一 + 平台蓝牙；实时/最终曲线（平台 vs ESP 连续深度曲线 + 回弹顶点绿点）、大字号深度、语音播报（请准备→5s→开始按压→时间到）、体重必填；表格含按压次数/频率/平均深度/深度合格率/回弹合格率/回弹残余均值/**逐拍深度 MAE**（未连平台不算 MAE）；raw 保存 10 列（含平台 `bt_pd_mm,bt_blow_ml` 参考列、文件头体重/时长/平台状态）并在末尾追加板端解算报告，图片默认同目录同名保存；
+- **当前模型（2026-12-28 重训）**：97 组主队列 + 11/26 外采 + 11/30 新采集 + 12/28 两组完整数据（157 拍，wt=79）= **4437 拍 / 121 组 / 65 人**，27 特征含体重（系数正常学习约 0.221 mm/kg）；同口径 LOSO 全体逐拍 MAE **4.030mm** / 组 MAE **3.176mm**（97 组 3.418/2.919），回弹残差头 3.071/2.291mm；
+- **已知局限**：深压 ≥65mm 时 Ridge 向均值收缩（ML 平均偏低约 6mm，物理行程链 `K·S1+3.23` 在该区间更接近平台）；体重项对结果约 0.221 mm/kg，测试需填真实体重；回弹残余头在 15mm 阈值附近偏乐观。
+
+全部最新代码已统一放入 [`cpr_experiment/`](cpr_experiment/)，包含：
+- [`cpr_experiment/stm32_firmware/`](cpr_experiment/stm32_firmware/)：STM32 固件（Core/Drivers/MDK-ARM/user_process）
+- [`cpr_experiment/esp32_firmware/`](cpr_experiment/esp32_firmware/)：ESP32-S3 固件（main/tools/sdkconfig.defaults）
+- [`cpr_experiment/host_software/`](cpr_experiment/host_software/)：上位机 `host_ui.py`、旧 `serial_logger.py`、离线解算/训练脚本与当前权重
+
+详细说明见 [`cpr_experiment/README.md`](cpr_experiment/README.md)。下面保留 2026-11 的早期 STM32 实时物理算法版本说明。
+
+---
+
 ## 本次更新（2026-11）
 
 ### 一、方法：新增「漏积分二次积分」深度估计算法
@@ -58,18 +78,23 @@ depth = K · (max d − min d)                   // 峰谷差 = 本次行程
 
 ---
 
-## 目录结构
+## 目录结构（2026-11 早期版本；最新结构见 `cpr_experiment/README.md`）
 
 ```
 .
-├── imu_process_01/                 # 实机固件（IMU 直连）
+├── cpr_experiment/                 # 2026-12 最新版：STM32固件 + ESP32固件 + 上位机/训练
+│   ├── stm32_firmware/             # STM32F103 + 单 LSM6DSV 原始流采集固件
+│   ├── esp32_firmware/             # ESP32-S3 板载解算/UI/BLE 固件（含 ML 权重）
+│   └── host_software/              # host_ui.py + 旧 serial_logger.py + 离线分析/训练
+│
+├── imu_process_01/                 # 2026-11 实机固件（IMU 直连，历史版本）
 │   ├── Core/Src/main.c             # I2C 读 IMU → CPR_Update → 串口输出
 │   ├── user_process/imu_process.c  # IMU 驱动 + CPR 算法
 │   ├── user_process/imu_process.h
 │   ├── Drivers/                    # HAL + CMSIS（已去掉未使用的 DSP/数学库）
 │   └── MDK-ARM/imu_process_01.uvprojx
 │
-└── imu_process_03/                 # 板级回放验证 + 离线分析
+└── imu_process_03/                 # 2026-11 板级回放验证 + 离线分析（历史版本）
     ├── Core/Src/main.c             # 串口回放版固件
     ├── user_process/               # 同一份算法
     ├── board_replay.py             # 上位机 GUI
